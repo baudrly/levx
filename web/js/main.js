@@ -1,6 +1,7 @@
 import { renderDecay } from './decay.js';
 import { Heatmap } from './heatmap.js';
 import { Assembly, Layout, MISSING, formatBp } from './layout.js';
+import { PeriodMap } from './periods.js';
 import { Pool, computeRows } from './pool.js';
 
 const $ = (id) => document.getElementById(id);
@@ -8,14 +9,20 @@ const WORKERS = Math.min(navigator.hardwareConcurrency || 4, 8);
 const RELIEF_SIDE = 256;
 const FOLD_LANDMARKS = 300;
 const LINKED_BLOCKS = 40;
+const REPEAT_FIELDS = 8;
+const PERIOD_SETTINGS = { minIdentity: 0.7, bins: 320, shiftsInGrids: 400 };
 const BLOCK_FIELDS = 12;
 const CAPTIONS = {
     map: 'Scroll to zoom, drag to pan, double-click to see everything.',
     relief: 'Height and colour follow similarity in the region shown on the map. Drag to orbit, scroll to zoom.',
     fold: 'The sequence as a chain, folded so that loci with similar sequence touch. Amber lines join the largest repeat blocks.',
+    periods:
+        'Each column is a locus; a bright mark at height s means its window occurs again s bp downstream, measured to the base pair. ' +
+        'A tandem array draws a ladder at its unit length and multiples. Bars on the right count loci recurring at each shift.',
 };
 
 const heatmap = new Heatmap($('map'));
+const periodMap = new PeriodMap($('periods'));
 const state = {
     pool: new Pool(WORKERS),
     source: null,
@@ -25,6 +32,8 @@ const state = {
     analysis: null,
     display: null,
     fold: null,
+    /** `undefined` until scanned, `null` if the scan was not possible. */
+    periods: undefined,
     colormaps: {},
     view: 'map',
     scene: null,
@@ -162,10 +171,11 @@ async function run() {
     }
     const { layout } = state;
     const assembly = (state.assembly = new Assembly(layout));
-    Object.assign(state, { analysis: null, display: null, fold: null });
+    Object.assign(state, { analysis: null, display: null, fold: null, periods: undefined });
     heatmap.setLayout(layout);
     heatmap.setBytes(assembly.bytes, false);
     renderReadout(null);
+    renderRepeats();
     $('run').hidden = true;
     $('stop').hidden = false;
 
@@ -214,8 +224,17 @@ async function run() {
         const seconds = (performance.now() - started) / 1000;
         const comparisons = layout.pairs * (layout.both ? 2 : 1);
         setStatus(`${count(layout.n)} × ${count(layout.n)} map in ${seconds.toFixed(1)} s on ${state.pool.size} threads (${(comparisons / seconds / 1e6).toFixed(2)} M comparisons/s).`);
-        state.fold = (await state.pool.call(0, 'fold', { landmarks: Math.min(layout.n, FOLD_LANDMARKS) })).coords;
-        if (!stale() && state.view === 'fold') showFold();
+        // The fold and the recurrence scan run side by side on two workers.
+        const maxShift = Math.min(Math.max(...state.info.lengths), PERIOD_SETTINGS.shiftsInGrids * layout.grid);
+        const [fold, periods] = await Promise.all([
+            state.pool.call(0, 'fold', { landmarks: Math.min(layout.n, FOLD_LANDMARKS) }),
+            state.pool.call(state.pool.size - 1, 'periods', { ...PERIOD_SETTINGS, maxShift }).catch(() => null),
+        ]);
+        if (stale()) return;
+        Object.assign(state, { fold: fold.coords, periods });
+        renderRepeats();
+        if (periods) periodMap.setData(layout, periods, state.colormaps[$('colormap').value]);
+        selectView(state.view);
     } catch (error) {
         if (!stale()) setStatus(error.message, true);
     } finally {
@@ -272,15 +291,56 @@ function renderReadout(cell) {
             if (analysis) rows.push(['Above background', percent(Math.max(0, 1 - distance / analysis.medians[klass]))]);
         }
     }
-    $('readout').replaceChildren(
-        ...rows.flatMap(([term, detail]) => {
-            const [dt, dd] = [document.createElement('dt'), document.createElement('dd')];
-            dt.textContent = term;
-            dd.textContent = detail;
-            return [dt, dd];
-        }),
-    );
+    renderTerms(rows);
     state.scene?.setMarkers(cell ? [...new Set(cell)] : []);
+}
+
+function repeatRecords() {
+    const { repeats } = state.periods;
+    return Array.from({ length: repeats.length / REPEAT_FIELDS }, (_, k) => {
+        const [chrom, start, end, period, copies, identity, loci, tandem] = repeats.subarray(REPEAT_FIELDS * k);
+        return { chrom, name: state.layout.names[chrom], start, end, period, copies, identity, loci, tandem: !!tandem };
+    });
+}
+
+function renderRepeats() {
+    const items = (state.periods ? repeatRecords() : []).map((repeat) => {
+        const item = document.createElement('li');
+        const button = item.appendChild(document.createElement('button'));
+        button.type = 'button';
+        button.innerHTML = `<b></b><small></small>`;
+        button.children[0].textContent = `${repeat.name}: ${formatBp(repeat.start, 5)} to ${formatBp(repeat.end, 5)}`;
+        button.children[1].textContent = repeat.tandem
+            ? `Tandem array, ${count(repeat.period)} bp unit, ${repeat.copies.toFixed(1)} copies, ${percent(repeat.identity)} identical`
+            : `Occurs again ${count(repeat.period)} bp downstream, ${percent(repeat.identity)} identical`;
+        button.classList.toggle('pair', !repeat.tandem);
+        button.addEventListener('click', () => {
+            selectView('periods');
+            periodMap.select(repeat);
+        });
+        return item;
+    });
+    if (!items.length) {
+        const empty = document.createElement('li');
+        empty.className = 'note';
+        empty.textContent =
+            state.periods === undefined
+                ? 'Appears a moment after the map is complete.'
+                : state.periods
+                  ? 'No window recurs downstream within the shifts examined.'
+                  : 'The sequences are too short to scan at this window length.';
+        items.push(empty);
+    }
+    $('repeats').replaceChildren(...items);
+}
+
+function renderTerms(rows) {
+    $('readout').replaceChildren(
+        ...rows.flatMap(([term, detail]) => [
+            Object.assign(document.createElement('dt'), { textContent: term }),
+            Object.assign(document.createElement('dd'), { textContent: detail }),
+        ]),
+    );
 }
 
 function blockRecords() {
@@ -330,10 +390,7 @@ async function scene() {
         state.scene = new Scene3D($('scene'));
         state.scene.onHover = (i) => {
             if (i === null) return renderReadout(null);
-            $('readout').replaceChildren(
-                Object.assign(document.createElement('dt'), { textContent: 'Locus' }),
-                Object.assign(document.createElement('dd'), { textContent: locusText(i) }),
-            );
+            renderTerms([['Locus', locusText(i)]]);
             state.scene.setMarkers([i]);
         };
     }
@@ -395,17 +452,19 @@ function refreshScene() {
 async function selectView(view) {
     state.view = view;
     for (const tab of document.querySelectorAll('[role=tab]')) tab.setAttribute('aria-selected', tab.dataset.view === view);
+    const flat = view === 'map' || view === 'periods';
     $('map').hidden = view !== 'map';
-    $('scene').hidden = view === 'map';
+    $('periods').hidden = view !== 'periods';
+    $('scene').hidden = flat;
     $('scene').setAttribute('aria-labelledby', `tab-${view}`);
     $('fold-color-label').hidden = view !== 'fold';
     $('caption').textContent =
         view === 'map' && state.layout?.both
             ? `Upper right: same strand. Lower left: reverse complement. ${CAPTIONS.map}`
-            : view === 'fold' && !state.fold
-              ? 'The fold appears a moment after the map is complete.'
+            : (view === 'fold' && !state.fold) || (view === 'periods' && !state.periods)
+              ? 'This view appears a moment after the map is complete.'
               : CAPTIONS[view];
-    if (view === 'map') {
+    if (flat) {
         state.scene?.setActive(false);
         heatmap.draw();
     } else {
@@ -418,11 +477,18 @@ async function selectView(view) {
 
 const exporters = {
     async png() {
-        download(`levx-${state.view}.png`, await (state.view === 'map' ? heatmap : state.scene).toBlob());
+        download(`levx-${state.view}.png`, await ({ map: heatmap, periods: periodMap }[state.view] ?? state.scene).toBlob());
     },
     arrow: async () => download('levx-pairs.arrow', [(await state.pool.call(0, 'export', { format: 'arrow' })).bytes]),
     npy: async () => download('levx-matrix.npy', [(await state.pool.call(0, 'export', { format: 'npy' })).bytes]),
     fasta: async () => download('levx-sequence.fa', [(await state.pool.call(0, 'export', { format: 'fasta' })).bytes], 'text/plain'),
+    repeats() {
+        const lines = ['chrom\tstart\tend\tperiod\tcopies\tidentity\tloci\tkind'];
+        for (const r of repeatRecords()) {
+            lines.push([r.name, r.start, r.end, r.period, r.copies.toFixed(1), r.identity.toFixed(3), r.loci, r.tandem ? 'tandem' : 'pair'].join('\t'));
+        }
+        download('levx-repeats.tsv', [lines.join('\n') + '\n'], 'text/tab-separated-values');
+    },
     fold() {
         const lines = ['chrom\tstart\tx\ty\tz'];
         for (let i = 0; i < state.layout.n; i++) {
@@ -436,6 +502,14 @@ const exporters = {
 // ---------- wiring ----------
 
 heatmap.onHover = renderReadout;
+periodMap.onHover = (cell) => {
+    if (!cell) return renderReadout(null);
+    renderTerms([
+        ['Locus', locusText(cell.locus)],
+        ['Shift', `${count(cell.from)} to ${count(cell.to)} bp downstream`],
+        ['Best match', cell.identity === null ? 'Past the end of the sequence' : `${percent(cell.identity)} identical over ${count(state.periods.window)} bp`],
+    ]);
+};
 
 $('pick').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', () => $('file').files[0] && loadFile($('file').files[0]));
@@ -473,6 +547,7 @@ $('stop').addEventListener('click', stop);
 for (const tab of document.querySelectorAll('[role=tab]')) tab.addEventListener('click', () => selectView(tab.dataset.view));
 $('colormap').addEventListener('change', () => {
     heatmap.setColormap(state.colormaps[$('colormap').value]);
+    if (state.periods) periodMap.setData(state.layout, state.periods, state.colormaps[$('colormap').value]);
     refreshScene();
 });
 $('scale').addEventListener('change', async () => {
@@ -490,7 +565,7 @@ $('export').addEventListener('click', async (event) => {
     const format = event.target.dataset?.export;
     if (!format) return;
     $('export').open = false;
-    const needs = { png: state.layout, arrow: state.analysis, npy: state.analysis, fold: state.fold, fasta: state.info };
+    const needs = { png: state.layout, arrow: state.analysis, npy: state.analysis, fold: state.fold, repeats: state.periods, fasta: state.info };
     if (!needs[format]) return setStatus('That download is available once the map is complete.', true);
     try {
         await exporters[format]();

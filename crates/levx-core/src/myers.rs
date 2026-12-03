@@ -21,6 +21,39 @@ pub fn build_peq(pattern: &[u8], peq: &mut Vec<PeqBlock>) {
     }
 }
 
+/// Advances every lane by one text column whose symbols are `codes` and
+/// returns the change of each lane's score at the last pattern row. With
+/// `search` on, the top matrix row is free; otherwise it counts text symbols.
+#[inline(always)]
+fn step<const L: usize>(
+    peq: &[PeqBlock],
+    state: &mut [State<L>],
+    codes: [usize; L],
+    last_bit: usize,
+    search: bool,
+) -> [i32; L] {
+    let last = peq.len() - 1;
+    let (mut ph_in, mut mh_in) = ([u64::from(!search); L], [0u64; L]);
+    for (b, (masks, (pv, mv))) in peq.iter().zip(state.iter_mut()).enumerate() {
+        let out_bit = if b == last { last_bit } else { 63 };
+        let eq: [u64; L] = array::from_fn(|l| masks[codes[l]]);
+        for l in 0..L {
+            let xv = eq[l] | mv[l];
+            let eq = eq[l] | mh_in[l];
+            let xh = ((eq & pv[l]).wrapping_add(pv[l]) ^ pv[l]) | eq;
+            let ph = mv[l] | !(xh | pv[l]);
+            let mh = pv[l] & xh;
+            let (ph_out, mh_out) = ((ph >> out_bit) & 1, (mh >> out_bit) & 1);
+            let (ph, mh) = ((ph << 1) | ph_in[l], (mh << 1) | mh_in[l]);
+            pv[l] = mh | !(xv | ph);
+            mv[l] = ph & xv;
+            ph_in[l] = ph_out;
+            mh_in[l] = mh_out;
+        }
+    }
+    array::from_fn(|l| ph_in[l] as i32 - mh_in[l] as i32)
+}
+
 /// Edit distance between the first `m` pattern symbols described by `peq` and
 /// each of `L` texts of one common length. With `search` off this is the global
 /// (Levenshtein) distance; with it on, the smallest distance between the pattern
@@ -38,39 +71,40 @@ pub fn kernel<const L: usize>(
     let n = texts[0].len();
     let texts = texts.map(|t| &t[..n]);
     state.fill(([!0; L], [0; L]));
-    let (last, last_bit) = (blocks - 1, (m - 1) % 64);
     let mut score = [m as i32; L];
     let mut best = score;
     // `t` indexes every lane's text, which an iterator over one of them cannot do.
     #[allow(clippy::needless_range_loop)]
     for t in 0..n {
-        let codes: [usize; L] = array::from_fn(|l| (texts[l][t] & 7) as usize);
-        // Horizontal deltas entering the first block: the top matrix row counts
-        // text symbols for a global distance and is free when searching.
-        let (mut ph_in, mut mh_in) = ([u64::from(!search); L], [0u64; L]);
-        for (b, (masks, (pv, mv))) in peq.iter().zip(state.iter_mut()).enumerate() {
-            let out_bit = if b == last { last_bit } else { 63 };
-            let eq: [u64; L] = array::from_fn(|l| masks[codes[l]]);
-            for l in 0..L {
-                let xv = eq[l] | mv[l];
-                let eq = eq[l] | mh_in[l];
-                let xh = ((eq & pv[l]).wrapping_add(pv[l]) ^ pv[l]) | eq;
-                let ph = mv[l] | !(xh | pv[l]);
-                let mh = pv[l] & xh;
-                let (ph_out, mh_out) = ((ph >> out_bit) & 1, (mh >> out_bit) & 1);
-                let (ph, mh) = ((ph << 1) | ph_in[l], (mh << 1) | mh_in[l]);
-                pv[l] = mh | !(xv | ph);
-                mv[l] = ph & xv;
-                ph_in[l] = ph_out;
-                mh_in[l] = mh_out;
-            }
-        }
+        let codes = array::from_fn(|l| (texts[l][t] & 7) as usize);
+        let delta = step(peq, state, codes, (m - 1) % 64, search);
         for l in 0..L {
-            score[l] += ph_in[l] as i32 - mh_in[l] as i32;
+            score[l] += delta[l];
             best[l] = best[l].min(score[l]);
         }
     }
     (if search { best } else { score }).map(|s| s as u16)
+}
+
+/// Searches the first `m` pattern symbols in `text`. After every text column
+/// `t`, `column(t, score)` receives the distance between the pattern and its
+/// best-matching substring ending at `t`.
+#[inline(always)]
+pub fn scan(
+    peq: &[PeqBlock],
+    m: usize,
+    text: &[u8],
+    state: &mut [State<1>],
+    mut column: impl FnMut(usize, i32),
+) {
+    let blocks = m.div_ceil(64);
+    let (peq, state) = (&peq[..blocks], &mut state[..blocks]);
+    state.fill(([!0], [0]));
+    let mut score = m as i32;
+    for (t, &code) in text.iter().enumerate() {
+        score += step(peq, state, [(code & 7) as usize], (m - 1) % 64, true)[0];
+        column(t, score);
+    }
 }
 
 /// Distance between `pattern` and `text`: global, or to the best-matching
@@ -179,6 +213,52 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn scan_reports_the_best_match_ending_at_every_column() {
+        let mut rng = Rng::new(5);
+        let pattern = random(&mut rng, 150, 4);
+        let text = [
+            random(&mut rng, 90, 4),
+            pattern.clone(),
+            random(&mut rng, 160, 5),
+        ]
+        .concat();
+        let mut peq = Vec::new();
+        build_peq(&pattern, &mut peq);
+        let mut columns = Vec::new();
+        scan(
+            &peq,
+            150,
+            &text,
+            &mut vec![([0], [0]); peq.len()],
+            |t, score| columns.push((t, score)),
+        );
+        assert_eq!(columns.len(), text.len());
+        for (t, score) in columns {
+            assert_eq!(
+                score,
+                end_anchored(&pattern, &text[..=t]) as i32,
+                "column {t}"
+            );
+        }
+        assert_eq!(end_anchored(&pattern, &text[..240]), 0);
+    }
+
+    /// Distance between `a` and its best-matching suffix of `b`.
+    fn end_anchored(a: &[u8], b: &[u8]) -> u16 {
+        let mut row: Vec<u16> = (0..=a.len() as u16).collect();
+        for &y in b {
+            let mut diagonal = row[0];
+            row[0] = 0;
+            for (i, &x) in a.iter().enumerate() {
+                let substitution = diagonal + u16::from(x != y || x >= 4);
+                diagonal = row[i + 1];
+                row[i + 1] = substitution.min(diagonal + 1).min(row[i] + 1);
+            }
+        }
+        row[a.len()]
     }
 
     #[test]

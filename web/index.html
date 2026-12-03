@@ -82,6 +82,7 @@
                     <button role="tab" id="tab-map" aria-selected="true" data-view="map">Map</button>
                     <button role="tab" id="tab-relief" aria-selected="false" data-view="relief">Relief</button>
                     <button role="tab" id="tab-fold" aria-selected="false" data-view="fold">Fold</button>
+                    <button role="tab" id="tab-periods" aria-selected="false" data-view="periods">Periods</button>
                 </div>
                 <label>Colours <select id="colormap"></select></label>
                 <label>Scale
@@ -108,6 +109,7 @@
                         <button type="button" data-export="arrow">All pairs (Arrow IPC)</button>
                         <button type="button" data-export="npy">Distance matrix (NumPy)</button>
                         <button type="button" data-export="fold">Fold coordinates (TSV)</button>
+                        <button type="button" data-export="repeats">Recurring units (TSV)</button>
                         <button type="button" data-export="fasta">Sequence (FASTA)</button>
                     </div>
                 </details>
@@ -115,6 +117,7 @@
             <div class="views">
                 <div id="map" class="view" role="tabpanel" aria-labelledby="tab-map"></div>
                 <div id="scene" class="view" role="tabpanel" hidden></div>
+                <div id="periods" class="view" role="tabpanel" aria-labelledby="tab-periods" hidden></div>
             </div>
             <p class="caption" id="caption"></p>
         </section>
@@ -129,8 +132,12 @@
                 <div id="decay" class="chart"><p class="note">Appears once the map is computed.</p></div>
             </section>
             <section>
+                <h2>Recurring units</h2>
+                <ol id="repeats" class="picks"><li class="note">Tandem arrays with their exact unit length and copy number, then segments copied further downstream. Select one to find it on the period map.</li></ol>
+            </section>
+            <section>
                 <h2>Repeat blocks</h2>
-                <ol id="blocks"><li class="note">Patches of similar loci, largest first. Select one to zoom to it.</li></ol>
+                <ol id="blocks" class="picks"><li class="note">Patches of similar loci, largest first. Select one to zoom to it.</li></ol>
             </section>
         </aside>
     </main>

@@ -34,6 +34,10 @@ compiled to WebAssembly and runs in up to eight workers.
 - **Relief**: the region shown on the map as a 3-D surface.
 - **Fold**: the sequence as a 3-D chain in which loci with similar sequence
   are pulled together, in the manner of a Hi-C structure model.
+- **Periods**: for every locus, the shifts at which its window occurs again
+  downstream, measured to the base pair. Tandem arrays draw a ladder at their
+  unit length and its multiples; each array is listed with its exact unit
+  length and copy number.
 - **Repeat blocks**: connected patches of similar loci, largest first; select
   one to zoom to it.
 - **Identity by separation**: mean identity against genomic distance.
@@ -47,7 +51,7 @@ cargo install --path crates/levx-cli      # installs the `levx` binary
 levx compute genome.fa.gz -o pairs.arrow
 ```
 
-`levx compute` writes at least one of:
+`levx compute` builds the pair matrix and writes at least one of:
 
 | Option | Output |
 | --- | --- |
@@ -87,6 +91,54 @@ levx synth -o demo.fa.gz --length 2M --chromosomes 3 --bed planted.bed
 ```
 
 ![PNG written by the command line](docs/img/cli.png)
+
+### Periods: megasatellites and other long-range recurrence
+
+The pair matrix only knows shifts in whole grid cells, so a tandem array with
+a 2.6 kb unit and a segment copied 40 kb away look much alike in it.
+`levx periods` asks a sharper question of every grid locus: at exactly which
+downstream shifts does its window occur again?
+
+```sh
+levx periods genome.fa -o repeats.tsv --png periods.png --spectrum spectrum.tsv
+```
+
+```
+chrom  start   end     period  copies  identity  loci  kind
+chr1   148000  176141  141     199.6   0.963     56    tandem
+chr1   183500  204646  2646    8.0     0.916     37    tandem
+chr1   64500   107000  39434   2.0     0.830     8     pair
+```
+
+Those are three rows for the synthetic demo genome, sampled every 500 bp: the planted
+megasatellite (8 units of 2 647 bp) and satellite (141 bp units) are recovered
+with their unit length to the base pair, although both are invisible or
+ambiguous at that grid spacing. A `tandem` row is an array whose copies are
+adjacent; a `pair` row is a segment that occurs again `period` bp downstream.
+
+![Recurrence map in the web app](docs/img/periods.png)
+
+In the map (`--png`, or the Periods view of the web app) each column is a
+locus and the vertical axis is the shift on a log scale. An array draws a
+ladder of rungs at its unit length and multiples, across its extent; a
+duplicated segment draws a single rung at the distance to its copy; dispersed
+families draw scattered dots. `--spectrum` gives the fraction of loci that
+recur at each shift, which is where a genome-wide preference for certain
+periods shows up as peaks.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `-g, --grid BP` | distance between scanned loci | `500` |
+| `-w, --window BP` | length of the window searched for | `250` |
+| `-m, --max-shift BP` | longest shift examined | `200k` |
+| `-i, --min-identity F` | smallest identity of a recurrence | `0.7` |
+
+Cost grows with loci × window × longest shift: the demo (1 200 loci, 500 bp
+window, shifts to 200 kb) takes 2.3 s on two cores. Limits to keep in mind:
+only the forward strand is scanned; units shorter than about a twentieth of
+the window (microsatellites) show in the map as solid columns but get no
+period; and an array interrupted by more than 5 kb of foreign sequence is
+reported in pieces.
 
 ### Pair table
 
@@ -150,6 +202,15 @@ strand.
 **Fold.** Grid points form a graph with unit edges along the sequence and
 short edges between repeats. Shortest-path lengths are embedded in 3-D by
 landmark multidimensional scaling, then relaxed as an elastic chain.
+
+**Recurrence scan.** The bit-vector search yields, at every text position,
+the distance between a window and its best match ending there. Scanning the
+sequence downstream of each locus gives a distance profile over shifts;
+valleys under the identity threshold are recurrences. A locus's period is its
+first recurrence, or the typical spacing of its recurrences when the unit is
+shorter than half a window. Consecutive loci that agree on a period, allowing
+for multiples where a copy has diverged, form one repeat, and the median over
+its loci gives the period.
 
 **Unknown bases.** `N` and IUPAC ambiguity codes never match anything,
 including themselves, so assembly gaps read as dissimilar rather than as

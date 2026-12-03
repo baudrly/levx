@@ -29,6 +29,7 @@ jobs:
           cargo run --release -p levx -- synth -o demo.fa.gz --length 300k
           cargo run --release -p levx -- compute demo.fa.gz --auto 600 --local --both-strands --trans \
             -o pairs.arrow --npy matrix.npy --png map.png --fold fold.tsv
+          cargo run --release -p levx -- periods demo.fa.gz -o repeats.tsv --png periods.png --spectrum spectrum.tsv
 
   web:
     runs-on: ubuntu-latest

@@ -9,6 +9,7 @@ pub mod engine;
 pub mod export;
 pub mod fold;
 pub mod myers;
+pub mod period;
 pub mod seq;
 pub mod stats;
 pub mod synth;

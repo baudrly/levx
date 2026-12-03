@@ -33,6 +33,9 @@ impl Rng {
     }
 }
 
+/// Units in the planted megasatellite.
+pub const MEGASATELLITE_COPIES: usize = 8;
+
 /// A planted element, in 0-based half-open coordinates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Feature {
@@ -87,14 +90,21 @@ impl Builder {
         .reverse_complement()
     }
 
-    /// Tandem array of a slowly diverging monomer.
-    fn satellite(&mut self, chrom: usize, span: Range<usize>, monomer: &[u8]) {
+    /// Tandem array of copies of `monomer`, each diverged at `rate`.
+    fn tandem(
+        &mut self,
+        kind: &'static str,
+        chrom: usize,
+        span: Range<usize>,
+        monomer: &[u8],
+        rate: f64,
+    ) {
         let mut array = Vec::with_capacity(span.len() + monomer.len());
         while array.len() < span.len() {
-            let unit = self.diverged(monomer, 0.02);
+            let unit = self.diverged(monomer, rate);
             array.extend(unit);
         }
-        self.plant("satellite", chrom, span, &array);
+        self.plant(kind, chrom, span, &array);
     }
 
     fn dispersed(&mut self, chrom: usize, element: &[u8], copies: usize) {
@@ -113,8 +123,8 @@ impl Builder {
 }
 
 /// Generates `chromosomes` sequences totalling about `total_len` bp: a random
-/// background with drifting GC content carrying a satellite array, tandem
-/// microsatellite, direct and inverted segmental duplications, a dispersed
+/// background with drifting GC content carrying a satellite array, a megasatellite
+/// (eight long tandem units), a microsatellite, direct and inverted segmental duplications, a dispersed
 /// repeat family, an assembly gap, and inter-chromosomal copies.
 pub fn synthesize(total_len: usize, chromosomes: usize, seed: u64) -> (Genome, Vec<Feature>) {
     let chromosomes = chromosomes.max(1);
@@ -172,7 +182,12 @@ pub fn synthesize(total_len: usize, chromosomes: usize, seed: u64) -> (Genome, V
 
     b.plant("gap", 0, b.span(0, 0.33, 0.012), &[N]);
     b.plant("microsatellite", 0, b.span(0, 0.60, 0.015), &[1, 0]);
-    b.satellite(0, b.span(0, 0.42, 0.08), &monomer);
+    b.tandem("satellite", 0, b.span(0, 0.42, 0.08), &monomer, 0.02);
+    let array = b.span(0, 0.52, 0.06);
+    let unit: Vec<u8> = (0..array.len() / MEGASATELLITE_COPIES)
+        .map(|_| b.rng.below(4) as u8)
+        .collect();
+    b.tandem("megasatellite", 0, array, &unit, 0.05);
     b.dispersed(0, &element, 14);
 
     for chrom in 1..chromosomes {
@@ -180,7 +195,13 @@ pub fn synthesize(total_len: usize, chromosomes: usize, seed: u64) -> (Genome, V
         let start = b.span(chrom, 0.25, 0.0).start;
         let end = (start + copy.len()).min(b.seqs[chrom].len());
         b.plant("inter-chromosomal duplication", chrom, start..end, &copy);
-        b.satellite(chrom, b.span(chrom, 0.52, 0.09), &monomer);
+        b.tandem(
+            "satellite",
+            chrom,
+            b.span(chrom, 0.52, 0.09),
+            &monomer,
+            0.02,
+        );
         b.dispersed(chrom, &element, 8);
     }
 

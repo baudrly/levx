@@ -225,6 +225,58 @@ export class Session {
         return v1;
     }
     /**
+     * Shift bounds of the bins in bp.
+     * @returns {Uint32Array}
+     */
+    period_edges() {
+        const ret = wasm.session_period_edges(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * One row of bytes per locus: 0 = past the sequence end, 1–255 = best identity per shift bin.
+     * @returns {Uint8Array}
+     */
+    period_map() {
+        const ret = wasm.session_period_map(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * Repeats as `[chrom, start, end, period, copies, identity, loci, tandem]` records.
+     * @returns {Float64Array}
+     */
+    period_repeats() {
+        const ret = wasm.session_period_repeats(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
+     * Fraction of loci recurring in each shift bin.
+     * @returns {Float32Array}
+     */
+    period_spectrum() {
+        const ret = wasm.session_period_spectrum(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * Rows `from..to`, concatenated: per row `i`, forward distances to columns
      * `i+1..n`, then (with both strands) reverse-complement distances to `i..n`.
      * @param {number} from
@@ -239,6 +291,21 @@ export class Session {
         var v1 = getArrayU16FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 2, 2);
         return v1;
+    }
+    /**
+     * Scans every locus for downstream copies of its window, up to `max_shift` bp
+     * away; returns the window length. The getters below read the result.
+     * @param {number} max_shift
+     * @param {number} min_identity
+     * @param {number} bins
+     * @returns {number}
+     */
+    scan_periods(max_shift, min_identity, bins) {
+        const ret = wasm.session_scan_periods(this.__wbg_ptr, max_shift, min_identity, bins);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
     }
     /**
      * Deterministic synthetic genome with planted repeats.

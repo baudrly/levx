@@ -52,7 +52,8 @@ function maxPool(source, size) {
     return pooled;
 }
 
-function niceStep(span, ticks) {
+/** Smallest of 1, 2, 5 × 10^k that divides `span` into at most `ticks` steps. */
+export function niceStep(span, ticks) {
     const raw = span / ticks;
     const magnitude = 10 ** Math.floor(Math.log10(raw));
     return [1, 2, 5, 10].map((k) => k * magnitude).find((step) => step >= raw);

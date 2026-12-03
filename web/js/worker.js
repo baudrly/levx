@@ -34,6 +34,16 @@ const methods = {
     },
     display: ({ corrected }) => ({ display: session.display(corrected) }),
     fold: ({ landmarks }) => ({ coords: session.fold(landmarks) }),
+    periods({ maxShift, minIdentity, bins }) {
+        const window = session.scan_periods(maxShift, minIdentity, bins);
+        return {
+            window,
+            map: session.period_map(),
+            edges: session.period_edges(),
+            spectrum: session.period_spectrum(),
+            repeats: session.period_repeats(),
+        };
+    },
     export: ({ format }) => ({ bytes: session[format]() }),
 };
 

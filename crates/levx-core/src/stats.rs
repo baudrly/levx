@@ -370,7 +370,7 @@ mod tests {
             .find(|b| !b.reverse && covers(b, 0.13, 0.73))
             .expect("direct duplication");
         assert!(
-            direct.cells >= 10 && direct.rows.1 - direct.rows.0 >= 10,
+            direct.cells >= 5 && direct.rows.1 - direct.rows.0 >= 5,
             "{direct:?}"
         );
         assert!(

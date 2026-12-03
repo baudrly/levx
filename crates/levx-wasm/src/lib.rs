@@ -2,6 +2,7 @@
 //! and one of them analyses the assembled matrix.
 
 use levx_core::export::{for_each_pair_in_matrix, write_npy, Compression, PairWriter};
+use levx_core::period::{self, Recurrence, Settings};
 use levx_core::stats::{self, Background};
 use levx_core::synth::{synthesize, to_fasta};
 use levx_core::{colormap, fold, Engine, Genome, MatrixView, Params, Scratch, Tier};
@@ -56,6 +57,7 @@ pub struct Session {
     features: String,
     matrix: Vec<u16>,
     background: Option<Background>,
+    recurrence: Option<Recurrence>,
 }
 
 impl Session {
@@ -70,6 +72,7 @@ impl Session {
             features,
             matrix: Vec::new(),
             background: None,
+            recurrence: None,
         })
     }
 
@@ -85,6 +88,12 @@ impl Session {
             Stage::Configured(engine) => Ok(engine),
             Stage::Loaded(_) => Err(js_error("session is not configured")),
         }
+    }
+
+    fn scanned(&self) -> Result<&Recurrence, JsError> {
+        self.recurrence
+            .as_ref()
+            .ok_or_else(|| js_error("no recurrence scan has run"))
     }
 
     fn analysed(&self) -> Result<(&Engine, MatrixView<'_>, &Background), JsError> {
@@ -186,6 +195,7 @@ impl Session {
         self.stage = Stage::Configured(Engine::new(genome, params).map_err(js_error)?);
         self.matrix = Vec::new();
         self.background = None;
+        self.recurrence = None;
         Ok(())
     }
 
@@ -309,6 +319,54 @@ impl Session {
             outcome.map_err(js_error)?;
         }
         writer.finish().map_err(js_error)
+    }
+
+    /// Scans every locus for downstream copies of its window, up to `max_shift` bp
+    /// away; returns the window length. The getters below read the result.
+    pub fn scan_periods(
+        &mut self,
+        max_shift: f64,
+        min_identity: f32,
+        bins: u32,
+    ) -> Result<u32, JsError> {
+        let settings = Settings {
+            max_shift: max_shift as usize,
+            min_identity,
+            bins: bins as usize,
+        };
+        let recurrence = period::recurrence(self.engine()?, &settings).map_err(js_error)?;
+        let window = recurrence.window as u32;
+        self.recurrence = Some(recurrence);
+        Ok(window)
+    }
+
+    /// One row of bytes per locus: 0 = past the sequence end, 1–255 = best identity per shift bin.
+    pub fn period_map(&self) -> Result<Vec<u8>, JsError> {
+        Ok(self.scanned()?.map.clone())
+    }
+
+    /// Shift bounds of the bins in bp.
+    pub fn period_edges(&self) -> Result<Vec<u32>, JsError> {
+        Ok(self.scanned()?.edges.clone())
+    }
+
+    /// Fraction of loci recurring in each shift bin.
+    pub fn period_spectrum(&self) -> Result<Vec<f32>, JsError> {
+        Ok(self.scanned()?.spectrum.clone())
+    }
+
+    /// Repeats as `[chrom, start, end, period, copies, identity, loci, tandem]` records.
+    pub fn period_repeats(&self) -> Result<Vec<f64>, JsError> {
+        let record = |r: &period::Repeat| {
+            let integers = [r.chrom, r.start, r.end, r.period as usize].map(|v| v as f64);
+            integers.into_iter().chain([
+                r.copies as f64,
+                r.identity as f64,
+                r.loci as f64,
+                r.tandem as u8 as f64,
+            ])
+        };
+        Ok(self.scanned()?.repeats.iter().flat_map(record).collect())
     }
 
     /// The dense matrix as a NumPy `.npy` file.

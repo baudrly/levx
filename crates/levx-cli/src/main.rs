@@ -2,10 +2,11 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use flate2::{write::GzEncoder, Compression as GzLevel};
 use indicatif::{ProgressBar, ProgressStyle};
 use levx_core::export::{for_each_pair_in_row, write_npy, Compression, Pair, PairWriter};
+use levx_core::period::{Plan, Settings, OUT_OF_RANGE};
 use levx_core::seq::parse_bp;
 use levx_core::stats::{display_bytes, Background};
 use levx_core::synth::{synthesize, to_fasta};
-use levx_core::{colormap, fold, Engine, Genome, Matrix, Params, Scratch};
+use levx_core::{colormap, fold, Engine, Genome, Matrix, Params, Scratch, Tier};
 use rayon::prelude::*;
 use std::error::Error;
 use std::fs::File;
@@ -16,6 +17,8 @@ use std::time::Instant;
 
 type Fallible<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
+/// Colour of cells that were not computed.
+const MISSING_RGB: [u8; 3] = [0x1a, 0x22, 0x33];
 /// Cells computed between two flushes to the outputs.
 const BLOCK_CELLS: usize = 1 << 25;
 
@@ -30,6 +33,9 @@ struct Cli {
 enum Command {
     /// Compute pairwise Levenshtein distances between loci of a FASTA file.
     Compute(Box<Compute>),
+    /// Find where each locus recurs downstream, to the base pair: tandem arrays with
+    /// long units (megasatellites), repeat pairs, and the shifts the genome favours.
+    Periods(Periods),
     /// Generate a synthetic genome with planted repeats, duplications and inversions.
     Synth(Synth),
 }
@@ -106,6 +112,46 @@ struct Compute {
 }
 
 #[derive(Args)]
+struct Periods {
+    /// FASTA file, plain or gzip-compressed.
+    fasta: PathBuf,
+    /// Write the repeats as TSV here instead of standard output.
+    #[arg(short, long, value_name = "FILE")]
+    output: Option<PathBuf>,
+    /// Render the recurrence map: position across, shift up (log scale), brighter = more identical.
+    #[arg(long, value_name = "FILE")]
+    png: Option<PathBuf>,
+    /// Write the fraction of loci recurring at each shift as TSV.
+    #[arg(long, value_name = "FILE")]
+    spectrum: Option<PathBuf>,
+    /// Distance between scanned loci.
+    #[arg(short, long, value_name = "BP", value_parser = bp, default_value = "500")]
+    grid: u64,
+    /// Length of the window searched for; units shorter than half of it are
+    /// only seen through their multiples.
+    #[arg(short, long, value_name = "BP", value_parser = bp, default_value = "250")]
+    window: u64,
+    /// Longest shift examined.
+    #[arg(short, long, value_name = "BP", value_parser = bp, default_value = "200k")]
+    max_shift: u64,
+    /// Smallest identity between a window and a copy.
+    #[arg(short = 'i', long, value_name = "FRACTION", default_value_t = 0.7)]
+    min_identity: f32,
+    /// Shift bins of the map and spectrum.
+    #[arg(long, value_name = "N", default_value_t = 320)]
+    bins: usize,
+    /// Restrict to a sequence or interval (name or name:start-end); repeatable.
+    #[arg(short, long, value_name = "REGION")]
+    region: Vec<String>,
+    /// Worker threads; defaults to all cores.
+    #[arg(short = 'j', long, value_name = "N")]
+    threads: Option<usize>,
+    /// Colour map of the PNG.
+    #[arg(long, value_parser = colormap::COLORMAPS.map(|(name, _)| name), default_value = "cyanotype")]
+    colormap: String,
+}
+
+#[derive(Args)]
 struct Synth {
     /// Output FASTA; a .gz extension compresses it.
     #[arg(short, long, value_name = "FILE")]
@@ -143,6 +189,7 @@ fn create(path: &Path) -> Fallible<BufWriter<File>> {
 fn main() -> ExitCode {
     let outcome = match Cli::parse().command {
         Command::Compute(args) => compute(*args),
+        Command::Periods(args) => periods(args),
         Command::Synth(args) => synth(args),
     };
     match outcome {
@@ -152,6 +199,111 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Reads the FASTA file, restricts it to `regions` and sizes the thread pool.
+fn load(fasta: &Path, regions: &[String], threads: Option<usize>) -> Fallible<Genome> {
+    if let Some(threads) = threads {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build_global()?;
+    }
+    let genome =
+        Genome::from_path(fasta).map_err(|e| format!("cannot read {}: {e}", fasta.display()))?;
+    Ok(if regions.is_empty() {
+        genome
+    } else {
+        genome.select(regions)?
+    })
+}
+
+fn periods(args: Periods) -> Fallible {
+    /// Loci scanned per parallel task.
+    const TASK: usize = 16;
+    let started = Instant::now();
+    let genome = load(&args.fasta, &args.region, args.threads)?;
+    let tiers = vec![Tier {
+        max_separation: u64::MAX,
+        window: args.window as usize,
+    }];
+    let engine = Engine::new(
+        genome,
+        Params {
+            grid: args.grid as usize,
+            tiers,
+            ..Params::default()
+        },
+    )?;
+    let settings = Settings {
+        max_shift: args.max_shift as usize,
+        min_identity: args.min_identity,
+        bins: args.bins,
+    };
+    let plan = Plan::new(&engine, &settings)?;
+    let n = engine.n();
+    let batches: Vec<_> = (0..n)
+        .into_par_iter()
+        .step_by(TASK)
+        .map(|from| plan.batch(&engine, from..(from + TASK).min(n)))
+        .collect();
+    let recurrence = plan.finish(&engine, batches);
+    let names: Vec<&str> = engine
+        .genome()
+        .seqs
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+
+    let mut out: Box<dyn Write> = match &args.output {
+        Some(path) => Box::new(create(path)?),
+        None => Box::new(std::io::stdout().lock()),
+    };
+    writeln!(
+        out,
+        "chrom\tstart\tend\tperiod\tcopies\tidentity\tloci\tkind"
+    )?;
+    for r in &recurrence.repeats {
+        let kind = if r.tandem { "tandem" } else { "pair" };
+        writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{:.1}\t{:.3}\t{}\t{kind}",
+            names[r.chrom], r.start, r.end, r.period, r.copies, r.identity, r.loci
+        )?;
+    }
+    out.flush()?;
+    if let Some(path) = &args.spectrum {
+        let mut out = create(path)?;
+        writeln!(out, "shift_from\tshift_to\tfraction_of_loci")?;
+        for (edges, fraction) in recurrence.edges.windows(2).zip(&recurrence.spectrum) {
+            writeln!(out, "{}\t{}\t{fraction:.5}", edges[0], edges[1])?;
+        }
+        out.flush()?;
+    }
+    if let Some(path) = &args.png {
+        // Two pixel rows per shift bin, long shifts on top; identity 50 % to 100 % spans the colours.
+        let lut = colormap::lut(&args.colormap).ok_or("unknown colour map")?;
+        let bins = plan.bins();
+        let mut rgb = Vec::with_capacity(6 * n * bins);
+        for row in (0..2 * bins).rev() {
+            rgb.extend(
+                (0..n).flat_map(|locus| match recurrence.map[locus * bins + row / 2] {
+                    OUT_OF_RANGE => MISSING_RGB,
+                    byte => lut[(2.0 * (byte as f32 - 128.0)).clamp(0.0, 255.0) as usize],
+                }),
+            );
+        }
+        encode_png(create(path)?, n, 2 * bins, &rgb)?;
+    }
+    let tandem = recurrence.repeats.iter().filter(|r| r.tandem).count();
+    eprintln!(
+        "{n} loci every {} bp, {} bp window, shifts to {} bp: {tandem} tandem arrays, {} repeat pairs in {:.1?}",
+        args.grid,
+        recurrence.window,
+        args.max_shift,
+        recurrence.repeats.len() - tandem,
+        started.elapsed()
+    );
+    Ok(())
 }
 
 fn synth(args: Synth) -> Fallible {
@@ -405,7 +557,6 @@ fn write_pair(
 /// Renders display bytes as an RGB image, stretching colours from the median
 /// (background) up to identity and max-pooling matrices larger than `limit` pixels.
 fn write_png<W: Write>(out: W, n: usize, bytes: &[u8], map: &str, limit: usize) -> Fallible {
-    const MISSING_RGB: [u8; 3] = [0x1a, 0x22, 0x33];
     let lut = colormap::lut(map).ok_or("unknown colour map")?;
     let mut histogram = [0u64; 256];
     for &b in bytes {
@@ -435,11 +586,15 @@ fn write_png<W: Write>(out: W, n: usize, bytes: &[u8], map: &str, limit: usize) 
             b => lut[(255.0 * (b as f32 - floor) / (255.0 - floor)).clamp(0.0, 255.0) as usize],
         })
         .collect();
-    let mut encoder = png::Encoder::new(out, side as u32, side as u32);
+    encode_png(out, side, side, &rgb)
+}
+
+fn encode_png<W: Write>(out: W, width: usize, height: usize, rgb: &[u8]) -> Fallible {
+    let mut encoder = png::Encoder::new(out, width as u32, height as u32);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header()?;
-    writer.write_image_data(&rgb)?;
+    writer.write_image_data(rgb)?;
     writer.finish()?;
     Ok(())
 }

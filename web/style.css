@@ -162,12 +162,15 @@ dd { margin: 0; }
 .chart th, .chart td { text-align: right; padding: 0.15rem 0; border-bottom: 1px solid var(--rule); font-weight: 400; }
 .chart th:first-child, .chart td:first-child { text-align: left; }
 
-#blocks { list-style: none; margin: 0; padding: 0; max-height: 26rem; overflow-y: auto; border-top: 1px solid var(--rule); }
-#blocks li.note { padding-top: 0.6rem; }
-#blocks button { display: grid; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--rule); border-left: 3px solid var(--blue); border-radius: 0; background: none; padding: 0.5rem 0 0.5rem 0.7rem; }
-#blocks button.reverse { border-left-color: var(--rose); }
-#blocks button:hover { background: var(--sheet); }
-#blocks b { font-weight: 400; }
+.picks { list-style: none; margin: 0; padding: 0; max-height: 26rem; overflow-y: auto; border-top: 1px solid var(--rule); }
+.picks li.note { padding-top: 0.6rem; }
+.picks button { display: grid; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--rule); border-left: 3px solid var(--blue); border-radius: 0; background: none; padding: 0.5rem 0 0.5rem 0.7rem; }
+.picks button.reverse { border-left-color: var(--rose); }
+.picks button:hover { background: var(--sheet); }
+.picks b { font-weight: 400; }
+.picks button.pair { border-left-color: var(--ink-soft); }
+#repeats { max-height: 19rem; }
+#periods canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
 
 @media (max-width: 1180px) {
     .bench { grid-template-columns: 19.5rem minmax(0, 1fr); }
