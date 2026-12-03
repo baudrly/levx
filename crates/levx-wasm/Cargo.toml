@@ -1,0 +1,15 @@
+[package]
+name = "levx-wasm"
+description = "WebAssembly bindings of levx for the browser app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+levx-core = { workspace = true, features = ["arrow"] }
+wasm-bindgen = "=0.2.130"

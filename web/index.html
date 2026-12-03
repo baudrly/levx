@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>levx: edit-distance maps of chromosomes</title>
+    <meta name="description" content="Compare every locus of a genome with every other by Levenshtein distance, in your browser, and explore the result as a map, a relief and a 3-D fold.">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <header class="mast">
+        <h1>levx</h1>
+        <p>Every locus of a genome compared with every other by edit distance. Repeats, duplications and inversions appear as marks off the diagonal.</p>
+        <a href="https://github.com/baudrly/levx">Source and command-line tool</a>
+    </header>
+
+    <main class="bench">
+        <aside class="rail" aria-label="Input and sampling">
+            <section>
+                <h2>Sequence</h2>
+                <div class="drop" id="drop">
+                    <input type="file" id="file" accept=".fa,.fasta,.fna,.gz,.txt" hidden>
+                    <button type="button" id="pick">Choose a FASTA file</button>
+                    <span>or drop one here. Gzip is fine, and nothing leaves your computer.</span>
+                </div>
+                <form id="url-form" class="row">
+                    <label for="url">From a URL</label>
+                    <input type="url" id="url" placeholder="https://…/genome.fa.gz" required>
+                    <button type="submit">Fetch</button>
+                </form>
+                <details>
+                    <summary>Paste sequence text</summary>
+                    <textarea id="paste" rows="5" spellcheck="false" placeholder=">name&#10;ACGT…" aria-label="Sequence text"></textarea>
+                    <button type="button" id="use-paste">Use pasted text</button>
+                </details>
+                <div class="row">
+                    <label for="demo-size">Synthetic genome</label>
+                    <select id="demo-size">
+                        <option value="300000">300 kb</option>
+                        <option value="600000" selected>600 kb</option>
+                        <option value="2000000">2 Mb</option>
+                        <option value="8000000">8 Mb</option>
+                    </select>
+                    <button type="button" id="demo">Generate</button>
+                </div>
+                <p class="note" id="source-note">Loading…</p>
+            </section>
+
+            <section>
+                <h2>Sampling</h2>
+                <label class="slider" for="points">Grid points <output id="points-out" for="points"></output>
+                    <input type="range" id="points" min="300" max="4000" step="100" value="1500">
+                </label>
+                <label class="check"><input type="checkbox" id="local" checked>
+                    <span>Search within cells<small>Find each window anywhere in the other locus's cell, so repeats show up however they fall on the grid.</small></span></label>
+                <label class="check"><input type="checkbox" id="both" checked>
+                    <span>Both strands<small>Reverse-complement matches fill the lower-left half.</small></span></label>
+                <label class="check"><input type="checkbox" id="trans" checked>
+                    <span>Between sequences<small>Compare loci on different sequences too.</small></span></label>
+                <details id="advanced">
+                    <summary>Grid and windows</summary>
+                    <label for="grid">Grid spacing in bp</label>
+                    <input type="text" id="grid" inputmode="numeric" autocomplete="off">
+                    <label for="tiers">Window by separation</label>
+                    <input type="text" id="tiers" autocomplete="off" spellcheck="false">
+                    <small>Pairs of separation:window in bp. The last separation is inf.</small>
+                </details>
+                <p class="note" id="plan"></p>
+                <div class="actions">
+                    <button type="button" id="run" class="primary" disabled>Compute map</button>
+                    <button type="button" id="stop" hidden>Stop</button>
+                </div>
+                <div class="progress" id="progress" role="progressbar" aria-label="Computation progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i></i></div>
+                <p class="note" id="status" role="status"></p>
+            </section>
+        </aside>
+
+        <section class="stage" aria-label="Map">
+            <div class="toolbar">
+                <div class="tabs" role="tablist" aria-label="View">
+                    <button role="tab" id="tab-map" aria-selected="true" data-view="map">Map</button>
+                    <button role="tab" id="tab-relief" aria-selected="false" data-view="relief">Relief</button>
+                    <button role="tab" id="tab-fold" aria-selected="false" data-view="fold">Fold</button>
+                </div>
+                <label>Colours <select id="colormap"></select></label>
+                <label>Scale
+                    <select id="scale">
+                        <option value="corrected">Similarity above background</option>
+                        <option value="raw">Raw identity</option>
+                    </select>
+                </label>
+                <label class="range">Contrast
+                    <input type="range" id="low" min="1" max="254" aria-label="Darkest level">
+                    <input type="range" id="high" min="2" max="255" aria-label="Brightest level">
+                </label>
+                <label id="fold-color-label" hidden>Colour by
+                    <select id="fold-color">
+                        <option value="position">Position</option>
+                        <option value="repeats">Repeat density</option>
+                        <option value="gc">GC content</option>
+                    </select>
+                </label>
+                <details class="menu" id="export">
+                    <summary>Download</summary>
+                    <div>
+                        <button type="button" data-export="png">Picture of this view (PNG)</button>
+                        <button type="button" data-export="arrow">All pairs (Arrow IPC)</button>
+                        <button type="button" data-export="npy">Distance matrix (NumPy)</button>
+                        <button type="button" data-export="fold">Fold coordinates (TSV)</button>
+                        <button type="button" data-export="fasta">Sequence (FASTA)</button>
+                    </div>
+                </details>
+            </div>
+            <div class="views">
+                <div id="map" class="view" role="tabpanel" aria-labelledby="tab-map"></div>
+                <div id="scene" class="view" role="tabpanel" hidden></div>
+            </div>
+            <p class="caption" id="caption"></p>
+        </section>
+
+        <aside class="inspector" aria-label="Details">
+            <section>
+                <h2>Under the pointer</h2>
+                <dl id="readout"><dt>Move over the map</dt><dd>to read a pair of loci.</dd></dl>
+            </section>
+            <section>
+                <h2>Identity by separation</h2>
+                <div id="decay" class="chart"><p class="note">Appears once the map is computed.</p></div>
+            </section>
+            <section>
+                <h2>Repeat blocks</h2>
+                <ol id="blocks"><li class="note">Patches of similar loci, largest first. Select one to zoom to it.</li></ol>
+            </section>
+        </aside>
+    </main>
+    <script type="module" src="js/main.js"></script>
+</body>
+</html>
