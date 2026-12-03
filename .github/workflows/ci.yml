@@ -17,10 +17,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - uses: actions/checkout@v5
+      - name: Install the toolchain pinned in rust-toolchain.toml
+        run: rustup toolchain install || rustup show
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -34,18 +33,17 @@ jobs:
   web:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+      - uses: actions/checkout@v5
+      - name: Install the toolchain pinned in rust-toolchain.toml
+        run: rustup toolchain install || rustup show
       - uses: Swatinem/rust-cache@v2
       - name: Install wasm-bindgen and wasm-opt
         run: |
           version=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | sed -n 's/version = "\(.*\)"/\1/p')
           cargo install wasm-bindgen-cli --version "$version" --locked
-          sudo apt-get update && sudo apt-get install -y binaryen
+          npm install --global binaryen@132.0.0
       - run: scripts/build-web.sh
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v4
         with:
           path: web
 

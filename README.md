@@ -173,8 +173,8 @@ perfect repeats. Soft-masked (lower-case) sequence is treated as upper-case.
 
 ```sh
 cargo test --workspace
-scripts/build-web.sh      # rebuilds web/pkg; needs the wasm32-unknown-unknown
-                          # target and a matching wasm-bindgen CLI
+scripts/build-web.sh      # rebuilds web/pkg; needs a wasm-bindgen CLI matching
+                          # Cargo.lock, and uses wasm-opt (binaryen ≥ 120) if present
 ```
 
 `crates/levx-core` holds the algorithm, `crates/levx-cli` the binary,
